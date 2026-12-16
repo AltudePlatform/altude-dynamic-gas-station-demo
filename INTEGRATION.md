@@ -48,20 +48,20 @@ const walletAddress = primaryWallet?.address
 
 ## Signing Transactions
 
-Use Dynamic's `isSolanaWallet` type guard and `getSigner()` API:
+Use Kit to build the transaction, then use Dynamic's `isSolanaWallet` type guard and `getSigner()` API:
 
 ```tsx
 import { isSolanaWallet } from '@dynamic-labs/solana'
+import { createAccountTransaction } from './lib/solana'
+import { signWithDynamicWallet } from './lib/dynamicSigner'
 
 if (!primaryWallet || !isSolanaWallet(primaryWallet)) return
 
-const signer = await primaryWallet.getSigner()
-const signedTx = await signer.signTransaction(transaction)
-const serialized = signedTx.serialize()
-const base64Transaction = Buffer.from(serialized).toString('base64')
+const transaction = await createAccountTransaction(primaryWallet.address, network)
+const base64Transaction = await signWithDynamicWallet(transaction, await primaryWallet.getSigner())
 ```
 
-> **Important:** Always use `isSolanaWallet()` to verify the wallet type before calling `getSigner()`. This is the official Dynamic SDK pattern — do not cast `primaryWallet.connector` directly.
+The adapter preserves the legacy wire format, retains the new-account signature, and leaves the fee-payer signature for Altude. Do not call a send method on the Dynamic wallet: only Altude submits the sponsored transaction.
 
 ## Altude API
 
@@ -160,5 +160,5 @@ When no API key is set for a network, the demo automatically falls back to a moc
 
 - [Dynamic Documentation](https://docs.dynamic.xyz)
 - [Altude Documentation](https://docs.altude.so)
-- [Solana Web3.js](https://solana-labs.github.io/solana-web3.js/)
+- [Solana Kit](https://www.solanakit.com/)
 

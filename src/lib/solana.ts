@@ -1,25 +1,39 @@
+import { getCreateAccountInstruction } from '@solana-program/system'
 import {
-  Keypair,
-  PublicKey,
-  SystemProgram,
-  Transaction,
-} from '@solana/web3.js'
-import {
-  getAssociatedTokenAddressSync,
-  createAssociatedTokenAccountIdempotentInstruction,
-  createInitializeAccount3Instruction,
-  createSetAuthorityInstruction,
   AuthorityType,
-  TOKEN_PROGRAM_ID,
-  ACCOUNT_SIZE,
-  NATIVE_MINT,
-} from '@solana/spl-token'
-import { Buffer } from 'buffer'
+  getCreateAssociatedTokenIdempotentInstructionAsync,
+  getInitializeAccount3Instruction,
+  getSetAuthorityInstruction,
+  getTokenSize,
+  TOKEN_PROGRAM_ADDRESS,
+} from '@solana-program/token'
+import {
+  address,
+  appendTransactionMessageInstructions,
+  blockhash,
+  createNoopSigner,
+  createTransactionMessage,
+  decompileTransactionMessage,
+  generateKeyPairSigner,
+  getBase16Decoder,
+  getBase64Encoder,
+  getCompiledTransactionMessageDecoder,
+  getTransactionDecoder,
+  isSignerRole,
+  isWritableRole,
+  lamports,
+  partiallySignTransactionMessageWithSigners,
+  pipe,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  type Address,
+  type Transaction,
+} from '@solana/kit'
 
 export type SolanaNetwork = 'devnet' | 'mainnet-beta'
 
 const ALTUDE_API_BASE = 'https://api.altude.so'
-const ALTUDE_FEE_PAYER = 'ALTn7gyjm29WthZGgs4z6WVAK2PK5U6w4FAtPg3TPY71'
+const NATIVE_MINT = address('So11111111111111111111111111111111111111112')
 
 export function getTokenMint(): string | undefined {
   return import.meta.env.VITE_TOKEN_MINT || undefined
@@ -27,85 +41,73 @@ export function getTokenMint(): string | undefined {
 
 export interface CreateTransactionResult {
   transaction: Transaction
-  feePayer: PublicKey
-  newAccount: Keypair
+  feePayer: Address
+  wallet: Address
 }
 
 export async function createAccountTransaction(
   walletPublicKey: string,
   network: SolanaNetwork = 'devnet'
 ): Promise<CreateTransactionResult> {
-  const feePayer = new PublicKey(ALTUDE_FEE_PAYER)
-  const userWallet = new PublicKey(walletPublicKey)
-  const newAccount = Keypair.generate()
+  const wallet = address(walletPublicKey)
+  const userSigner = createNoopSigner(wallet)
+  const mint = getTokenMint()
+  const customMint = mint ? address(mint) : undefined
+  const config = await getAltudeTransactionData('config', network)
+  const configuredFeePayer = config.FeePayer ?? config.feePayer
+  if (typeof configuredFeePayer !== 'string' || !configuredFeePayer) {
+    throw new Error('Altude transaction config returned no fee payer')
+  }
+  const feePayer = createNoopSigner(address(configuredFeePayer))
+  const newAccount = await generateKeyPairSigner()
 
-  const mintAddress = getTokenMint()
-  const customMint = mintAddress ? new PublicKey(mintAddress) : null
-  // Always use a mint for the parent account — default to native SOL mint (wrapped SOL)
-  const parentMint = customMint ?? NATIVE_MINT
-
-  // Rent exemption for a 165-byte token account is 2039280 lamports
-  const lamports = 2039280
-
-  // 1. Create the account owned by the Token Program
-  const createAccountInstruction = SystemProgram.createAccount({
-    fromPubkey: feePayer,
-    newAccountPubkey: newAccount.publicKey,
-    lamports,
-    space: ACCOUNT_SIZE,
-    programId: TOKEN_PROGRAM_ID,
+  const setCloseAuthority = (owned: Address) => getSetAuthorityInstruction({
+    owned,
+    owner: userSigner,
+    authorityType: AuthorityType.CloseAccount,
+    newAuthority: feePayer.address,
+  })
+  const instructions = [
+    getCreateAccountInstruction({
+      payer: feePayer,
+      newAccount,
+      lamports: lamports(2039280n),
+      space: getTokenSize(),
+      programAddress: TOKEN_PROGRAM_ADDRESS,
+    }),
+    getInitializeAccount3Instruction({
+      account: newAccount.address,
+      mint: customMint ?? NATIVE_MINT,
+      owner: wallet,
+    }),
+    setCloseAuthority(newAccount.address),
+  ]
+  const ata = customMint && await getCreateAssociatedTokenIdempotentInstructionAsync({
+    payer: feePayer,
+    owner: wallet,
+    mint: customMint,
   })
 
-  // 2. Initialize as a token account (mint + owner = user wallet)
-  const initInstruction = createInitializeAccount3Instruction(
-    newAccount.publicKey,
-    parentMint,
-    userWallet,
-  )
-
-  // 3. Set close authority to fee payer — prevents rent theft on parent account
-  const setCloseAuthParent = createSetAuthorityInstruction(
-    newAccount.publicKey,
-    userWallet,
-    AuthorityType.CloseAccount,
-    feePayer,
-  )
-
-  const transaction = new Transaction()
-  transaction.add(createAccountInstruction)
-  transaction.add(initInstruction)
-  transaction.add(setCloseAuthParent)
-
-  // If a custom mint is configured, also create the user's ATA
-  if (customMint) {
-    const ata = getAssociatedTokenAddressSync(customMint, userWallet)
-    const ataInstruction = createAssociatedTokenAccountIdempotentInstruction(
-      feePayer,
-      ata,
-      userWallet,
-      customMint,
-    )
-    transaction.add(ataInstruction)
-
-    // Set close authority on ATA to fee payer — prevents rent theft on ATA
-    const setCloseAuthAta = createSetAuthorityInstruction(
-      ata,
-      userWallet,
-      AuthorityType.CloseAccount,
-      feePayer,
-    )
-    transaction.add(setCloseAuthAta)
+  const recent = await getAltudeTransactionData('blockhash', network)
+  const recentBlockhash = recent.Blockhash ?? recent.blockhash
+  const lastValidBlockHeight = recent.LastValidBlockHeight ?? recent.lastValidBlockHeight
+  if (typeof recentBlockhash !== 'string' || !recentBlockhash ||
+      typeof lastValidBlockHeight !== 'number' || !Number.isSafeInteger(lastValidBlockHeight) || lastValidBlockHeight < 0) {
+    throw new Error('Altude blockhash response is missing a valid blockhash lifetime')
   }
-
-  transaction.feePayer = feePayer
-
-  const blockhash = await getAltudeBlockhash(network)
-  transaction.recentBlockhash = blockhash
-
-  // Partially sign with the new account keypair
-  transaction.partialSign(newAccount)
-
-  return { transaction, feePayer, newAccount }
+  const lifetime = { blockhash: blockhash(recentBlockhash), lastValidBlockHeight: BigInt(lastValidBlockHeight) }
+  // Preserve the legacy wire format expected by the existing relay flow.
+  const message = pipe(
+    createTransactionMessage({ version: 'legacy' }),
+    (tx) => setTransactionMessageFeePayerSigner(feePayer, tx),
+    (tx) => setTransactionMessageLifetimeUsingBlockhash(lifetime, tx),
+    (tx) => appendTransactionMessageInstructions(
+      ata ? [...instructions, ata, setCloseAuthority(ata.accounts[1].address)] : instructions,
+      tx,
+    ),
+  )
+  const transaction = await partiallySignTransactionMessageWithSigners(message)
+  return { transaction, feePayer: feePayer.address, wallet }
 }
 
 export interface AltudeApiResponse {
@@ -129,25 +131,30 @@ export interface DecodedTransaction {
 }
 
 export function decodeTransaction(base64Tx: string): DecodedTransaction {
-  const raw = Buffer.from(base64Tx, 'base64')
-  const tx = Transaction.from(raw)
+  const raw = getBase64Encoder().encode(base64Tx)
+  const tx = getTransactionDecoder().decode(raw)
+  const compiled = getCompiledTransactionMessageDecoder().decode(tx.messageBytes)
+  if (compiled.version !== 'legacy') throw new Error('Expected the demo’s legacy transaction format')
+  const message = decompileTransactionMessage(compiled)
+  const hex = getBase16Decoder()
+  const text = new TextDecoder()
 
   return {
-    signatures: tx.signatures.map((s) => ({
-      publicKey: s.publicKey.toString(),
-      signature: s.signature ? Buffer.from(s.signature).toString('hex') : null,
+    signatures: Object.entries(tx.signatures).map(([publicKey, signature]) => ({
+      publicKey,
+      signature: signature ? hex.decode(signature) : null,
     })),
-    feePayer: tx.feePayer?.toString() || 'unknown',
-    recentBlockhash: tx.recentBlockhash || 'unknown',
-    instructions: tx.instructions.map((ix) => ({
-      programId: ix.programId.toString(),
-      accounts: ix.keys.map((k) => ({
-        pubkey: k.pubkey.toString(),
-        isSigner: k.isSigner,
-        isWritable: k.isWritable,
+    feePayer: message.feePayer.address,
+    recentBlockhash: compiled.lifetimeToken,
+    instructions: message.instructions.map((ix) => ({
+      programId: ix.programAddress,
+      accounts: (ix.accounts ?? []).map(({ address, role }) => ({
+        pubkey: address,
+        isSigner: isSignerRole(role),
+        isWritable: isWritableRole(role),
       })),
-      dataRaw: Buffer.from(ix.data).toString('hex'),
-      dataUtf8: Buffer.from(ix.data).toString('utf-8'),
+      dataRaw: ix.data ? hex.decode(ix.data) : '',
+      dataUtf8: ix.data ? text.decode(Uint8Array.from(ix.data)) : '',
     })),
     serializedBytes: raw.length,
   }
@@ -213,31 +220,27 @@ function getMockSignature(): string {
   return 'mock' + Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15)
 }
 
-async function getAltudeBlockhash(network: SolanaNetwork): Promise<string> {
+async function getAltudeTransactionData(endpoint: 'config' | 'blockhash', network: SolanaNetwork) {
   const apiKey = getApiKey(network)
   if (!apiKey) {
     throw new Error(`No Altude API key configured for ${network}. Set VITE_ALTUDE_API_KEY_${network === 'mainnet-beta' ? 'MAINNET' : 'DEVNET'} in .env`)
   }
 
-  const response = await fetch(`${ALTUDE_API_BASE}/api/Transaction/blockhash`, {
-    method: 'GET',
-    headers: {
-      'X-API-Key': apiKey,
-    },
+  const response = await fetch(`${ALTUDE_API_BASE}/api/Transaction/${endpoint}`, {
+    headers: { 'X-API-Key': apiKey },
   })
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}))
-    throw new Error(errorData.detail || errorData.title || `Altude blockhash API error: ${response.status}`)
+    throw new Error(errorData.detail || errorData.title || `Altude ${endpoint} API error: ${response.status}`)
   }
 
-  const data = await response.json()
-  const blockhash = data.Blockhash || data.blockhash
-  if (!blockhash) {
-    throw new Error('Altude API returned no blockhash')
+  const data: unknown = await response.json()
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error(`Altude ${endpoint} returned an invalid response`)
   }
-
-  return blockhash
+  // JSON object keys are strings; each endpoint's fields are checked before use.
+  return data as Record<string, unknown>
 }
 
 async function altudeApiCall(

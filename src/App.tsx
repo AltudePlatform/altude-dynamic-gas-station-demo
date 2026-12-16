@@ -22,6 +22,7 @@ import {
   type AltudeApiResponse,
   type SolanaNetwork,
 } from '@/lib/solana'
+import { signWithDynamicWallet } from '@/lib/dynamicSigner'
 import {
   Select,
   SelectContent,
@@ -165,21 +166,9 @@ function DemoContent() {
     if (!transaction || !primaryWallet || !isSolanaWallet(primaryWallet)) return
     setIsSigning(true)
     try {
-      const signer = await primaryWallet.getSigner()
-      const signed = await signer.signTransaction(transaction.transaction as any)
-
-      // Re-apply newAccount partial signature if the wallet adapter dropped it
-      const newAccountSig = signed.signatures.find(
-        (s: any) => s.publicKey.equals(transaction.newAccount.publicKey)
-      )
-      if (!newAccountSig?.signature) {
-        signed.partialSign(transaction.newAccount)
-      }
-
-      const serialized = signed.serialize({ verifySignatures: false })
-      const base64Transaction = Buffer.from(serialized).toString('base64')
-      setSignedTxBase64(base64Transaction)
+      const base64Transaction = await signWithDynamicWallet(transaction, await primaryWallet.getSigner())
       const decoded = decodeTransaction(base64Transaction)
+      setSignedTxBase64(base64Transaction)
       setDecodedTxText(formatDecodedTransaction(decoded))
       toast.success('Transaction signed')
     } catch (error) {
@@ -388,7 +377,7 @@ function DemoContent() {
                 </div>
                 {transaction && (
                   <p className="text-xs text-muted-foreground">
-                    Fee payer: <code className="text-foreground">{truncate(transaction.feePayer.toString(), 8)}</code>
+                    Fee payer: <code className="text-foreground">{truncate(transaction.feePayer, 8)}</code>
                   </p>
                 )}
               </div>
