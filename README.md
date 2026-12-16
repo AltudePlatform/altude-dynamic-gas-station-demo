@@ -24,7 +24,7 @@ A reference demo showing how [Dynamic](https://dynamic.xyz) embedded wallets int
 
 - **Dynamic Embedded Wallets** — Users sign in with email and get a Solana wallet automatically
 - **Gasless Transactions** — Altude covers transaction fees so users never need SOL for gas
-- **Create Account Flow** — Demonstrates `SystemProgram.createAccount` with Altude as fee payer
+- **Create Account Flow** — Builds a Solana System Program create-account transaction with Altude as fee payer
 - **Transaction History** — Persistent history with Solscan explorer links
 - **Mock Fallback** — Works without an Altude API key using simulated responses
 
@@ -37,8 +37,10 @@ A reference demo showing how [Dynamic](https://dynamic.xyz) embedded wallets int
 ```bash
 git clone https://github.com/AltudePlatform/altude-dynamic-gas-station-demo.git
 cd altude-dynamic-gas-station-demo
-npm install
+npm ci --legacy-peer-deps
 ```
+
+Use Node.js 22.13+ on the Node 22 release line, or Node.js 24+. The legacy peer flag is needed for the demo's development-tool peer ranges, not for Solana Kit.
 
 ### 2. Get your Dynamic Environment ID
 
@@ -49,13 +51,13 @@ You need a **Dynamic Environment ID** to power the wallet and authentication.
 3. In the left sidebar, go to **Developer** → **SDK & API Keys**
 4. Copy your **Environment ID** — it looks like `1ff61056-b242-40e6-88be-a85a1ce4549b`
 
-> **Important:** Make sure Solana is enabled for your project. In your Dynamic dashboard, go to **Chains and Networks** and turn on **Solana**.
+In Dynamic → **Chains & Networks**, enable **SVM** (Solana) and set an RPC endpoint for each enabled SVM network. Disable networks you aren't using. Turn off **EVM**: this demo registers only Solana wallet connectors.
 
 ### 3. Get your Altude API Keys
 
 You need **Altude API Keys** to relay transactions gaslessly. You can configure separate keys for Devnet and Mainnet.
 
-1. Go to [**app.altude.so**](https://app.altude.so) and sign up or log in
+1. Go to [**dashboard.altude.so**](https://dashboard.altude.so) and sign up or log in
 2. Navigate to **API Keys** in your dashboard
 3. Create an API key for **Devnet** and/or **Mainnet**
 4. Copy each key — they look like `ak_6B0v1aH5B2QNEvg3VHZ-PJGWFLAT7TYhKIiqKIwNiS8`
@@ -78,13 +80,13 @@ Open `.env` and paste your credentials:
 # Required — Get this from https://app.dynamic.xyz
 VITE_DYNAMIC_ENVIRONMENT_ID=your-environment-id-here
 
-# Altude API Keys — Get these from https://app.altude.so
+# Altude API Keys — Get these from https://dashboard.altude.so
 # Set one or both depending on which networks you want to use
 VITE_ALTUDE_API_KEY_DEVNET=your-devnet-api-key-here
 VITE_ALTUDE_API_KEY_MAINNET=your-mainnet-api-key-here
 
 # Optional — SPL token mint address
-# Enables ATA creation in the transaction and the Send button
+# Enables ATA creation during registration and separate token transfers
 VITE_TOKEN_MINT=
 ```
 
@@ -96,7 +98,7 @@ VITE_TOKEN_MINT=
 npm run dev
 ```
 
-Open [**http://localhost:5000**](http://localhost:5000) in your browser.
+Open [**http://localhost:5000**](http://localhost:5000) in your browser. If port 5000 is already occupied (for example by AirPlay Receiver on macOS), use the URL Vite prints.
 
 ---
 
@@ -106,14 +108,15 @@ Open [**http://localhost:5000**](http://localhost:5000) in your browser.
 Email Sign-in → Embedded Wallet → Sign Transaction → Altude Relay → Solana Blockchain
 ```
 
-The demo walks through a 4-step flow:
+The registration flow has three steps:
 
 | Step | What happens | Who pays |
 |------|-------------|----------|
-| **1. Create Transaction** | A `SystemProgram.createAccount` transaction is built with Altude as the fee payer | — |
+| **1. Create Transaction** | Solana Kit builds a System Program create-account instruction using Altude's configured fee payer | — |
 | **2. Sign with Wallet** | Dynamic prompts the embedded wallet to sign the transaction | — |
 | **3. Register Account** | The signed transaction is sent to Altude's `/api/Account/create` endpoint | **Altude** |
-| **4. Send Transaction** | The signed transaction is relayed through Altude's `/api/Transaction/send` endpoint | **Altude** |
+
+**Send Tokens via Altude** is a separate flow. With `VITE_TOKEN_MINT` set, enter a funded token account controlled by the connected wallet, an existing destination token account for the same mint, and a positive amount in base units. Dynamic signs a fresh transfer and Altude relays it through `/api/Transaction/send`. You do not need to register again to send.
 
 **Key concept:** Altude does _not_ replace your wallet — it complements it. Dynamic handles wallet creation and signing; Altude handles relay and gas fees.
 
@@ -122,7 +125,7 @@ The demo walks through a 4-step flow:
 ```
 ┌──────────────────────────────────────┐
 │          React Frontend              │
-│  (Dynamic SDK + Solana Web3.js)      │
+│    (Dynamic SDK + Solana Kit)        │
 └──────────────┬───────────────────────┘
                │
        ┌───────▼────────┐
@@ -178,112 +181,46 @@ const { primaryWallet, user } = useDynamicContext()
 const walletAddress = primaryWallet?.address
 ```
 
-### 3. Build the transaction with Altude as fee payer
+### 3. Build the transaction with Solana Kit
 
-Altude's public fee payer signs last on its backend — you set it as `feePayer` and fetch a blockhash from Altude's API:
-
-```tsx
-import { Keypair, PublicKey, SystemProgram, Transaction } from '@solana/web3.js'
-import { ACCOUNT_SIZE, TOKEN_PROGRAM_ID, NATIVE_MINT,
-         createInitializeAccount3Instruction, createSetAuthorityInstruction,
-         AuthorityType } from '@solana/spl-token'
-
-const ALTUDE_FEE_PAYER = new PublicKey('ALTn7gyjm29WthZGgs4z6WVAK2PK5U6w4FAtPg3TPY71')
-
-// Fetch a recent blockhash from Altude
-const res = await fetch('https://api.altude.so/api/Transaction/blockhash', {
-  headers: { 'X-API-Key': ALTUDE_API_KEY },
-})
-const { Blockhash } = await res.json()
-
-const newAccount = Keypair.generate()
-const userWallet = new PublicKey(walletAddress)
-
-const tx = new Transaction()
-tx.add(
-  SystemProgram.createAccount({
-    fromPubkey: ALTUDE_FEE_PAYER,
-    newAccountPubkey: newAccount.publicKey,
-    lamports: 2039280,
-    space: ACCOUNT_SIZE,
-    programId: TOKEN_PROGRAM_ID,
-  }),
-  createInitializeAccount3Instruction(newAccount.publicKey, NATIVE_MINT, userWallet),
-  createSetAuthorityInstruction(
-    newAccount.publicKey, userWallet, AuthorityType.CloseAccount, ALTUDE_FEE_PAYER,
-  ),
-)
-tx.feePayer = ALTUDE_FEE_PAYER
-tx.recentBlockhash = Blockhash
-
-// Partial-sign with the ephemeral keypair (required signer for createAccount)
-tx.partialSign(newAccount)
-```
+[`createAccountTransaction`](src/lib/solana.ts) gets the fee payer and a recent blockhash from Altude using the selected network's API key. It builds a legacy-wire Solana transaction with Kit and its System and Token program clients. The new account signs locally; the wallet and Altude still need to sign.
 
 ### 4. Sign with the Dynamic wallet
 
-Dynamic's wallet adapter may drop previously applied `partialSign` signatures, so re-apply them after signing:
-
 ```tsx
 import { isSolanaWallet } from '@dynamic-labs/solana'
+import { createAccountTransaction } from './lib/solana'
+import { signWithDynamicWallet } from './lib/dynamicSigner'
 
 if (!primaryWallet || !isSolanaWallet(primaryWallet)) return
 
-const signer = await primaryWallet.getSigner()
-const signed = await signer.signTransaction(tx)
-
-// Re-apply the ephemeral keypair signature if the wallet adapter dropped it
-const newAccountSig = signed.signatures.find(
-  (s) => s.publicKey.equals(newAccount.publicKey)
-)
-if (!newAccountSig?.signature) {
-  signed.partialSign(newAccount)
-}
-
-const base64Tx = Buffer.from(
-  signed.serialize({ verifySignatures: false })
-).toString('base64')
+const tx = await createAccountTransaction(primaryWallet.address, network)
+const base64Tx = await signWithDynamicWallet(tx, await primaryWallet.getSigner())
 ```
+
+Dynamic still expects a web3.js v1 object. The adapter converts at that boundary, verifies the wallet signature, and preserves the new-account signature. Kit serializes the result to base64 with the Altude signature still empty.
 
 ### 5. Send to Altude
 
-Register the gas station account, then relay the transaction — Altude adds its fee payer signature and submits to Solana:
+Submit the registration transaction to `/api/Account/create`. To send tokens, build a different transaction for `/api/Transaction/send`; never reuse the registration bytes. Altude adds its fee-payer signature for either request.
 
 ```tsx
-const headers = {
-  'Content-Type': 'application/json',
-  'X-API-Key': ALTUDE_API_KEY,
-}
-const body = JSON.stringify({ SignedTransaction: base64Tx })
+import { createAccount, createTransferTransaction, sendTransaction } from './lib/solana'
 
-// Register the account
-const createRes = await fetch('https://api.altude.so/api/Account/create', {
-  method: 'POST', headers, body,
-})
-const { Signature } = await createRes.json()
+await createAccount(base64Tx, network)
 
-// Relay a transaction (gasless)
-const sendRes = await fetch('https://api.altude.so/api/Transaction/send', {
-  method: 'POST', headers, body,
-})
-```
-
-### End-to-end flow summary
-
-```
-Dynamic sign-in → Embedded wallet created
-    → Build tx (Altude = feePayer, partialSign ephemeral keypair)
-    → Wallet signs (re-apply partialSign if dropped)
-    → POST to Altude /api/Account/create
-    → POST to Altude /api/Transaction/send
-    → Altude co-signs + relays → on-chain ✓
+const transfer = await createTransferTransaction(
+  primaryWallet.address, sourceTokenAccount, destinationTokenAccount, amountInBaseUnits, network,
+)
+const signedTransfer = await signWithDynamicWallet(transfer, await primaryWallet.getSigner())
+await sendTransaction(signedTransfer, network)
 ```
 
 ## Tech Stack
 
 - **[React 19](https://react.dev/)** + **[TypeScript](https://www.typescriptlang.org/)** — UI framework
 - **[Dynamic SDK](https://docs.dynamic.xyz/)** — Embedded wallets and authentication
-- **[Solana Web3.js](https://solana-labs.github.io/solana-web3.js/)** — Transaction creation
+- **[Solana Kit](https://www.solanakit.com/)** — Transaction construction, partial signing, and wire encoding
 - **[Vite](https://vite.dev/)** — Build tooling
 - **[Tailwind CSS](https://tailwindcss.com/)** + **[shadcn/ui](https://ui.shadcn.com/)** — Styling
 
@@ -291,7 +228,7 @@ Dynamic sign-in → Embedded wallet created
 
 ```
 src/
-├── App.tsx                     # Main app — Dynamic integration + 4-step flow
+├── App.tsx                     # Dynamic wallet, registration, and token transfers
 ├── components/
 │   ├── TransactionHistory.tsx  # Transaction history display
 │   └── ui/                    # shadcn/ui components
@@ -307,7 +244,10 @@ src/
 |---------|----------|
 | Wallet widget not showing | Verify `VITE_DYNAMIC_ENVIRONMENT_ID` is set correctly in `.env` |
 | "Environment ID not found" | Create `.env` file — run `cp .env.example .env` and add your Dynamic ID |
-| Transaction signing fails | Make sure your Dynamic project has **Solana** enabled under Chains and Networks |
+| Stuck on “Setting up your wallet” | Set an RPC endpoint for each enabled SVM network in Dynamic, then sign out and back in |
+| `Dynamic Waas connector not found` | Disable EVM in the Dynamic project; this demo only registers Solana connectors |
+| `npm install` fails with `ERESOLVE` | Use `npm ci --legacy-peer-deps` |
+| “Failed to create transaction” with `reading 'toBase58'` | Older builds called the async web3.js v3 key generator synchronously. Update to the Kit-based demo, reinstall dependencies, and restart Vite with `npm run dev -- --force` if its cached bundle is stale. |
 | API returns 401 | Check that `VITE_ALTUDE_API_KEY_DEVNET` or `VITE_ALTUDE_API_KEY_MAINNET` is correct and active |
 | Network shows "(no key)" | That network has no API key configured — add the matching `VITE_ALTUDE_API_KEY_*` to `.env` |
 | App shows mock mode | You're missing the API key for the selected network — check your `.env` |
