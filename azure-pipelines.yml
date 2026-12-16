@@ -10,6 +10,9 @@ stages:
   jobs:
   - job: Build
     displayName: 'Build'
+    ${{ if eq(variables['Build.SourceBranch'], 'refs/heads/main') }}:
+      variables:
+      - group: AltudeCIVault
     steps:
     - task: UseNode@1
       displayName: 'Install Node.js 24'
@@ -22,8 +25,24 @@ stages:
     - script: npm test
       displayName: 'Test Solana transaction flows'
 
-    - script: npm run build
+    - pwsh: |
+        # Azure leaves unknown macros unchanged; never bundle them as Vite values.
+        foreach ($name in 'VITE_DYNAMIC_ENVIRONMENT_ID', 'VITE_ALTUDE_API_KEY_DEVNET', 'VITE_TOKEN_MINT') {
+          $value = [Environment]::GetEnvironmentVariable($name)
+          if ([string]::IsNullOrWhiteSpace($value) -or $value -match '^\$\([^)]+\)$') {
+            Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+          }
+        }
+        if ($env:BUILD_SOURCEBRANCH -eq 'refs/heads/main' -and !$env:VITE_DYNAMIC_ENVIRONMENT_ID) {
+          Write-Warning 'Demo configuration is not set in AltudeCIVault; this artifact is not ready to deploy.'
+        }
+        npm run build
       displayName: 'Build the demo'
+      ${{ if eq(variables['Build.SourceBranch'], 'refs/heads/main') }}:
+        env:
+          VITE_DYNAMIC_ENVIRONMENT_ID: $(demo-dynamic-environment-id)
+          VITE_ALTUDE_API_KEY_DEVNET: $(demo-altude-devnet-browser-key)
+          VITE_TOKEN_MINT: $(demo-token-mint)
 
     - task: PublishBuildArtifacts@1
       displayName: 'Publish demo build artifacts'
@@ -31,3 +50,41 @@ stages:
         PathtoPublish: '$(Build.SourcesDirectory)/dist'
         ArtifactName: 'drop'
         publishLocation: 'Container'
+
+# Enable when the demo Azure DevOps environment and dedicated storage target are configured.
+# - stage: DeployDemo
+#   displayName: 'Deploy the demo'
+#   dependsOn: Build
+#   condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+#   jobs:
+#   - deployment: DeployDemo
+#     environment: demo
+#     strategy:
+#       runOnce:
+#         deploy:
+#           steps:
+#           - download: none
+#           - task: DownloadBuildArtifacts@1
+#             inputs:
+#               buildType: current
+#               downloadType: single
+#               artifactName: drop
+#               downloadPath: '$(Pipeline.Workspace)/demo-download'
+#               cleanDestinationFolder: true
+#           - task: AzureCLI@2
+#             displayName: 'Upload demo site to Azure Blob Storage'
+#             inputs:
+#               azureSubscription: '7decefb2-701f-4033-a647-cc3f6a3fdf6e'
+#               scriptType: pscore
+#               scriptLocation: inlineScript
+#               inlineScript: |
+#                 $sourcePath = Join-Path '$(Pipeline.Workspace)' 'demo-download/drop'
+#                 if (!(Test-Path (Join-Path $sourcePath 'index.html'))) { throw 'Demo build artifact is missing index.html.' }
+#                 $account = $env:DEMO_STORAGE_ACCOUNT
+#                 if ($account -notmatch '^[a-z0-9]{3,24}$' -or $account -eq 'altudepublicwebsite') {
+#                   throw 'Set DEMO_STORAGE_ACCOUNT to the dedicated demo storage account.'
+#                 }
+#                 az storage blob upload-batch --account-name $account --destination '$web' --source $sourcePath --auth-mode login --overwrite true
+#                 if ($LASTEXITCODE -ne 0) { throw 'Demo storage upload failed.' }
+#             env:
+#               DEMO_STORAGE_ACCOUNT: $(DEMO_STORAGE_ACCOUNT)
