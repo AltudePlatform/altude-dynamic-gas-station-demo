@@ -94,7 +94,7 @@ X-API-Key: {your-api-key}
 
 ### Send Transaction
 
-Relays a signed transaction through Altude to the Solana blockchain (gasless).
+Relays a separately signed SPL token transfer through Altude. Build it with [`createTransferTransaction`](src/lib/solana.ts): source and destination must be existing token accounts for the configured mint, and the amount is a positive integer in base units. Do not send the account-registration transaction to this endpoint.
 
 ```
 POST /api/Transaction/send
@@ -132,14 +132,14 @@ const createRes = await fetch('https://api.altude.so/api/Account/create', {
   body: JSON.stringify({ SignedTransaction: base64Transaction }),
 })
 
-// Send transaction
+// Send a separately built and signed token transfer
 const sendRes = await fetch('https://api.altude.so/api/Transaction/send', {
   method: 'POST',
   headers: {
     'Content-Type': 'application/json',
     'X-API-Key': apiKey,
   },
-  body: JSON.stringify({ SignedTransaction: base64Transaction }),
+  body: JSON.stringify({ SignedTransaction: signedTransfer }),
 })
 ```
 

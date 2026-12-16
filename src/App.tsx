@@ -12,6 +12,7 @@ import { SolanaWalletConnectors } from '@dynamic-labs/solana'
 import { isSolanaWallet } from '@dynamic-labs/solana'
 import {
   createAccountTransaction,
+  createTransferTransaction,
   createAccount,
   sendTransaction,
   decodeTransaction,
@@ -129,6 +130,7 @@ function DemoContent() {
   const [decodedTxText, setDecodedTxText] = useState<string | null>(null)
   const [createAccountResponse, setCreateAccountResponse] = useState<AltudeApiResponse | null>(null)
   const [sendResponse, setSendResponse] = useState<AltudeApiResponse | null>(null)
+  const [transfer, setTransfer] = useState({ source: '', destination: '', amount: '' })
   const [isCreating, setIsCreating] = useState(false)
   const [isSigning, setIsSigning] = useState(false)
   const [isCreatingAccount, setIsCreatingAccount] = useState(false)
@@ -140,7 +142,7 @@ function DemoContent() {
   const walletReady = !!primaryWallet
   const walletAddress = primaryWallet?.address || null
 
-  const currentStep = !transaction ? 1 : !signedTxBase64 ? 2 : !createAccountResponse ? 3 : !sendResponse ? 4 : 5
+  const currentStep = !transaction ? 1 : !signedTxBase64 ? 2 : !createAccountResponse ? 3 : 4
 
   const handleCreateTransaction = async () => {
     if (!walletAddress) return
@@ -151,7 +153,6 @@ function DemoContent() {
       setSignedTxBase64(null)
       setDecodedTxText(null)
       setCreateAccountResponse(null)
-      setSendResponse(null)
       setShowDecoded(false)
       toast.success('Transaction created — sign with your wallet')
     } catch (error) {
@@ -205,10 +206,13 @@ function DemoContent() {
   }
 
   const handleSendTransaction = async () => {
-    if (!signedTxBase64 || !walletAddress) return
+    if (!primaryWallet || !isSolanaWallet(primaryWallet) || !walletAddress || !tokenMint) return
     setIsSending(true)
     try {
-      const result = await sendTransaction(signedTxBase64, network)
+      const signer = await primaryWallet.getSigner()
+      const unsigned = await createTransferTransaction(walletAddress, transfer.source, transfer.destination, transfer.amount.trim(), network)
+      const signed = await signWithDynamicWallet(unsigned, signer)
+      const result = await sendTransaction(signed, network)
       setSendResponse(result)
       toast.success('Transaction sent')
       setHistory((h) => [{
@@ -222,7 +226,7 @@ function DemoContent() {
         message: result.message,
       }, ...h])
     } catch (error) {
-      toast.error('Failed to send transaction')
+      toast.error('Failed to send transaction', { description: error instanceof Error ? error.message : undefined })
       console.error(error)
     } finally {
       setIsSending(false)
@@ -231,6 +235,7 @@ function DemoContent() {
 
   const handleNetworkChange = (value: SolanaNetwork) => {
     setNetwork(value)
+    setTransfer({ source: '', destination: '', amount: '' })
     setTransaction(null)
     setSignedTxBase64(null)
     setDecodedTxText(null)
@@ -257,7 +262,7 @@ function DemoContent() {
           </div>
           <div className="flex items-center gap-3">
             {isAuthenticated && walletReady && (
-              <Select value={network} onValueChange={handleNetworkChange}>
+              <Select value={network} onValueChange={handleNetworkChange} disabled={isSending}>
                 <SelectTrigger className="w-[120px] h-8 text-xs bg-secondary border-border">
                   <SelectValue />
                 </SelectTrigger>
@@ -350,8 +355,6 @@ function DemoContent() {
               <StepIndicator number={2} label="Sign" active={currentStep === 2} done={currentStep > 2} />
               <StepConnector done={currentStep > 2} />
               <StepIndicator number={3} label="Register" active={currentStep === 3} done={currentStep > 3} />
-              <StepConnector done={currentStep > 3} />
-              <StepIndicator number={4} label="Send" active={currentStep === 4} done={currentStep > 4} />
             </div>
 
             {/* Action cards */}
@@ -473,30 +476,47 @@ function DemoContent() {
                 {createAccountResponse && <ResponseCard response={createAccountResponse} label="Account Registered" />}
               </div>
 
-              {/* Step 4 — Send */}
-              <div className={`rounded-xl border bg-card px-10 py-10 space-y-8 transition-opacity ${!signedTxBase64 ? 'opacity-40 pointer-events-none' : ''} border-border`}>
+              <div className="rounded-xl border border-border bg-card px-10 py-10 space-y-5">
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-4">
-                    <span className="text-xs font-mono text-muted-foreground">04</span>
-                    <span className="text-sm font-medium">Send via Altude Relay</span>
-                  </div>
+                  <h2 className="text-sm font-medium">Send Tokens via Altude</h2>
                   {sendResponse && <Badge variant="outline" className="text-xs text-primary border-primary/30">Sent</Badge>}
                 </div>
-                <p className="text-sm text-muted-foreground">
-                  {tokenMint
-                    ? 'Relays the signed transaction through Altude — gas fees covered.'
-                    : <>No token mint configured. Set <code className="bg-secondary px-1 rounded">VITE_TOKEN_MINT</code> to enable.</>}
-                </p>
-                <div className="flex justify-center py-8">
-                  <Button
-                    onClick={handleSendTransaction}
-                    disabled={!signedTxBase64 || isSending || !tokenMint}
-                    size="lg"
-                    style={{ padding: '14px 40px' }}
-                  >
-                    {isSending ? 'Sending...' : 'Send Transaction'}
-                  </Button>
-                </div>
+                {tokenMint ? (
+                  <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void handleSendTransaction() }}>
+                    <p className="text-sm text-muted-foreground">
+                      Send to an existing token account for the configured mint. Your wallet signs this transfer separately.
+                    </p>
+                    <p className="text-xs text-muted-foreground break-all">Mint: <code>{tokenMint}</code></p>
+                    <fieldset disabled={isSending} className="grid gap-3">
+                      {([
+                        ['source', 'Source token account', 'text'],
+                        ['destination', 'Destination token account', 'text'],
+                        ['amount', 'Amount in base units', 'numeric'],
+                      ] as const).map(([field, label, inputMode]) => (
+                        <label key={field} className="grid gap-1 text-sm font-medium">
+                          {label}
+                          <input
+                            required
+                            inputMode={inputMode}
+                            autoComplete="off"
+                            spellCheck={false}
+                            className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm focus-visible:outline-2 focus-visible:outline-primary"
+                            value={transfer[field]}
+                            onChange={(event) => {
+                              setTransfer({ ...transfer, [field]: event.target.value })
+                              setSendResponse(null)
+                            }}
+                          />
+                        </label>
+                      ))}
+                    </fieldset>
+                    <Button type="submit" disabled={isSending || !!sendResponse || !transfer.source.trim() || !transfer.destination.trim() || !transfer.amount.trim()}>
+                      {isSending ? 'Signing and sending…' : 'Send Transaction'}
+                    </Button>
+                  </form>
+                ) : (
+                  <p className="text-sm text-muted-foreground">Set <code>VITE_TOKEN_MINT</code> to enable token transfers.</p>
+                )}
                 {sendResponse && <ResponseCard response={sendResponse} label="Transaction Sent" />}
               </div>
             </div>

@@ -9,6 +9,7 @@ const wallet = Keypair.fromSeed(new Uint8Array(32).fill(2))
 const walletAddress = wallet.publicKey.toBase58()
 const blockhash = Keypair.fromSeed(new Uint8Array(32).fill(3)).publicKey.toBase58()
 const customMint = Keypair.fromSeed(new Uint8Array(32).fill(4)).publicKey.toBase58()
+const destination = Keypair.fromSeed(new Uint8Array(32).fill(5)).publicKey.toBase58()
 
 for (const mint of ['', customMint]) {
   test(mint ? 'custom mint signs with ATA instructions' : 'native mint signs without ATA instructions', async (t) => {
@@ -83,3 +84,66 @@ for (const mint of ['', customMint]) {
     }), /changed the transaction message/)
   })
 }
+
+test('send relays only a newly signed mint-checked transfer with the exact base-unit amount', async (t) => {
+  const server = await createServer({
+    configFile: false,
+    envDir: false,
+    cacheDir: 'node_modules/.vite-solana-tests',
+    optimizeDeps: { noDiscovery: true },
+    define: {
+      'import.meta.env.VITE_ALTUDE_API_KEY_DEVNET': JSON.stringify('devnet-test-key'),
+      'import.meta.env.VITE_TOKEN_MINT': JSON.stringify(customMint),
+    },
+    server: { middlewareMode: true, ws: false },
+  })
+  t.after(() => server.close())
+  const { createTransferTransaction, decodeTransaction, sendTransaction } = await server.ssrLoadModule('/src/lib/solana.ts')
+  const { signWithDynamicWallet } = await server.ssrLoadModule('/src/lib/dynamicSigner.ts')
+  const requests = []
+  const submitted = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url).pathname
+    requests.push(path)
+    const headers = new Headers(options.headers)
+    if (path === '/rpc') {
+      assert.equal(headers.get('Authorization'), 'Bearer test-token')
+      const request = JSON.parse(options.body)
+      assert.equal(request.method, 'getTokenSupply')
+      assert.equal(request.params[0], customMint)
+      return Response.json({ jsonrpc: '2.0', id: request.id, result: { context: { slot: 1 }, value: { decimals: 6 } } })
+    }
+    assert.equal(headers.get('X-API-Key'), 'devnet-test-key')
+    if (path.endsWith('/config')) return Response.json({ FeePayer: sponsor, RpcUrl: 'https://example.test/rpc', Token: 'test-token' })
+    if (path.endsWith('/blockhash')) return Response.json({ Blockhash: blockhash, LastValidBlockHeight: 123 })
+    assert.equal(path, '/api/Transaction/send')
+    submitted.push(JSON.parse(options.body).SignedTransaction)
+    return Response.json({ Signature: '', Message: 'Altude rejected this transfer' })
+  })
+
+  const source = Keypair.fromSeed(new Uint8Array(32).fill(6)).publicKey.toBase58()
+  for (const amount of ['0', '1.1', '18446744073709551616']) {
+    await assert.rejects(createTransferTransaction(walletAddress, source, destination, amount, 'devnet'), /base units/)
+  }
+  await assert.rejects(createTransferTransaction(walletAddress, source, source, '1', 'devnet'), /must differ/)
+  assert.deepEqual(requests, [])
+
+  const result = await createTransferTransaction(walletAddress, source, destination, '9007199254740993', 'devnet')
+  const signed = await signWithDynamicWallet(result, {
+    async signTransaction(tx) { tx.sign([wallet]); return tx },
+  })
+  await assert.rejects(sendTransaction(signed, 'devnet'), /Altude rejected this transfer/)
+  assert.deepEqual(requests, ['/api/Transaction/config', '/rpc', '/api/Transaction/blockhash', '/api/Transaction/send'])
+  const decoded = decodeTransaction(submitted[0])
+  assert.equal(decoded.feePayer, sponsor)
+  assert.equal(decoded.recentBlockhash, blockhash)
+  assert.equal(decoded.instructions.length, 1)
+  const [instruction] = decoded.instructions
+  assert.equal(instruction.programId, 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')
+  assert.deepEqual(instruction.accounts.map(({ pubkey }) => pubkey), [source, customMint, destination, walletAddress])
+  assert.deepEqual(instruction.accounts.map(({ isSigner }) => isSigner), [false, false, false, true])
+  assert.equal(instruction.dataRaw, '0c010000000000200006')
+  assert.deepEqual(decoded.signatures.map(({ publicKey }) => publicKey), [sponsor, walletAddress])
+  assert.equal(decoded.signatures[0].signature, null)
+  assert.match(decoded.signatures[1].signature, /^[a-f0-9]{128}$/)
+})

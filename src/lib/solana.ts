@@ -5,13 +5,16 @@ import {
   getInitializeAccount3Instruction,
   getSetAuthorityInstruction,
   getTokenSize,
+  getTransferCheckedInstruction,
   TOKEN_PROGRAM_ADDRESS,
 } from '@solana-program/token'
 import {
   address,
   appendTransactionMessageInstructions,
   blockhash,
+  compileTransaction,
   createNoopSigner,
+  createSolanaRpc,
   createTransactionMessage,
   decompileTransactionMessage,
   generateKeyPairSigner,
@@ -24,6 +27,7 @@ import {
   lamports,
   partiallySignTransactionMessageWithSigners,
   pipe,
+  setTransactionMessageFeePayer,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
   type Address,
@@ -54,11 +58,7 @@ export async function createAccountTransaction(
   const mint = getTokenMint()
   const customMint = mint ? address(mint) : undefined
   const config = await getAltudeTransactionData('config', network)
-  const configuredFeePayer = config.FeePayer ?? config.feePayer
-  if (typeof configuredFeePayer !== 'string' || !configuredFeePayer) {
-    throw new Error('Altude transaction config returned no fee payer')
-  }
-  const feePayer = createNoopSigner(address(configuredFeePayer))
+  const feePayer = createNoopSigner(getConfiguredFeePayer(config))
   const newAccount = await generateKeyPairSigner()
 
   const setCloseAuthority = (owned: Address) => getSetAuthorityInstruction({
@@ -88,14 +88,7 @@ export async function createAccountTransaction(
     mint: customMint,
   })
 
-  const recent = await getAltudeTransactionData('blockhash', network)
-  const recentBlockhash = recent.Blockhash ?? recent.blockhash
-  const lastValidBlockHeight = recent.LastValidBlockHeight ?? recent.lastValidBlockHeight
-  if (typeof recentBlockhash !== 'string' || !recentBlockhash ||
-      typeof lastValidBlockHeight !== 'number' || !Number.isSafeInteger(lastValidBlockHeight) || lastValidBlockHeight < 0) {
-    throw new Error('Altude blockhash response is missing a valid blockhash lifetime')
-  }
-  const lifetime = { blockhash: blockhash(recentBlockhash), lastValidBlockHeight: BigInt(lastValidBlockHeight) }
+  const lifetime = await getBlockhashLifetime(network)
   // Preserve the legacy wire format expected by the existing relay flow.
   const message = pipe(
     createTransactionMessage({ version: 'legacy' }),
@@ -108,6 +101,44 @@ export async function createAccountTransaction(
   )
   const transaction = await partiallySignTransactionMessageWithSigners(message)
   return { transaction, feePayer: feePayer.address, wallet }
+}
+
+export async function createTransferTransaction(
+  walletPublicKey: string,
+  sourceAccount: string,
+  destinationAccount: string,
+  amountInBaseUnits: string,
+  network: SolanaNetwork,
+): Promise<CreateTransactionResult> {
+  const mintAddress = getTokenMint()
+  if (!mintAddress) throw new Error('Set VITE_TOKEN_MINT before sending tokens')
+  const mint = address(mintAddress)
+  const wallet = address(walletPublicKey)
+  const source = address(sourceAccount.trim())
+  const destination = address(destinationAccount.trim())
+  if (source === destination) throw new Error('Source and destination token accounts must differ')
+  if (!/^\d{1,20}$/.test(amountInBaseUnits)) throw new Error('Enter a whole number of base units')
+  const amount = BigInt(amountInBaseUnits)
+  if (amount === 0n || amount > 0xffffffffffffffffn) throw new Error('Enter an amount between 1 and 2^64 − 1 base units')
+
+  const config = await getAltudeTransactionData('config', network)
+  const feePayer = getConfiguredFeePayer(config)
+  const rpcUrl = config.RpcUrl ?? config.rpcUrl
+  const token = config.Token ?? config.token
+  if (typeof rpcUrl !== 'string' || !/^https?:\/\//i.test(rpcUrl) || typeof token !== 'string' || !token) {
+    throw new Error('Altude transaction config returned no authenticated RPC endpoint')
+  }
+  const rpc = createSolanaRpc(rpcUrl, { headers: { Authorization: `Bearer ${token}` } })
+  const { value: { decimals } } = await rpc.getTokenSupply(mint, { commitment: 'confirmed' }).send()
+  const transfer = getTransferCheckedInstruction({ source, mint, destination, authority: createNoopSigner(wallet), amount, decimals })
+  const lifetime = await getBlockhashLifetime(network)
+  const message = pipe(
+    createTransactionMessage({ version: 'legacy' }),
+    (tx) => setTransactionMessageFeePayer(feePayer, tx),
+    (tx) => setTransactionMessageLifetimeUsingBlockhash(lifetime, tx),
+    (tx) => appendTransactionMessageInstructions([transfer], tx),
+  )
+  return { transaction: compileTransaction(message), feePayer, wallet }
 }
 
 export interface AltudeApiResponse {
@@ -218,6 +249,23 @@ export function getAvailableNetworks(): SolanaNetwork[] {
 
 function getMockSignature(): string {
   return 'mock' + Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15)
+}
+
+function getConfiguredFeePayer(config: Record<string, unknown>): Address {
+  const feePayer = config.FeePayer ?? config.feePayer
+  if (typeof feePayer !== 'string' || !feePayer) throw new Error('Altude transaction config returned no fee payer')
+  return address(feePayer)
+}
+
+async function getBlockhashLifetime(network: SolanaNetwork) {
+  const recent = await getAltudeTransactionData('blockhash', network)
+  const recentBlockhash = recent.Blockhash ?? recent.blockhash
+  const lastValidBlockHeight = recent.LastValidBlockHeight ?? recent.lastValidBlockHeight
+  if (typeof recentBlockhash !== 'string' || !recentBlockhash ||
+      typeof lastValidBlockHeight !== 'number' || !Number.isSafeInteger(lastValidBlockHeight) || lastValidBlockHeight < 0) {
+    throw new Error('Altude blockhash response is missing a valid blockhash lifetime')
+  }
+  return { blockhash: blockhash(recentBlockhash), lastValidBlockHeight: BigInt(lastValidBlockHeight) }
 }
 
 async function getAltudeTransactionData(endpoint: 'config' | 'blockhash', network: SolanaNetwork) {
@@ -340,7 +388,8 @@ export async function sendTransaction(
     const signature = data.Signature || data.signature || ''
 
     if (!signature) {
-      throw new Error('Altude API returned no transaction signature — transaction may have failed')
+      const message = data.Message ?? data.message
+      throw new Error(typeof message === 'string' && message ? message : 'Altude returned no transaction signature. Check the transaction status before trying again.')
     }
 
     return {

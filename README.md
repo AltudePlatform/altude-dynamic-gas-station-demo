@@ -86,7 +86,7 @@ VITE_ALTUDE_API_KEY_DEVNET=your-devnet-api-key-here
 VITE_ALTUDE_API_KEY_MAINNET=your-mainnet-api-key-here
 
 # Optional — SPL token mint address
-# Enables ATA creation in the transaction and the Send button
+# Enables ATA creation during registration and separate token transfers
 VITE_TOKEN_MINT=
 ```
 
@@ -108,14 +108,15 @@ Open [**http://localhost:5000**](http://localhost:5000) in your browser. If port
 Email Sign-in → Embedded Wallet → Sign Transaction → Altude Relay → Solana Blockchain
 ```
 
-The demo walks through a 4-step flow:
+The registration flow has three steps:
 
 | Step | What happens | Who pays |
 |------|-------------|----------|
 | **1. Create Transaction** | Solana Kit builds a System Program create-account instruction using Altude's configured fee payer | — |
 | **2. Sign with Wallet** | Dynamic prompts the embedded wallet to sign the transaction | — |
 | **3. Register Account** | The signed transaction is sent to Altude's `/api/Account/create` endpoint | **Altude** |
-| **4. Send Transaction** | The signed transaction is relayed through Altude's `/api/Transaction/send` endpoint | **Altude** |
+
+**Send Tokens via Altude** is a separate flow. With `VITE_TOKEN_MINT` set, enter a funded token account controlled by the connected wallet, an existing destination token account for the same mint, and a positive amount in base units. Dynamic signs a fresh transfer and Altude relays it through `/api/Transaction/send`. You do not need to register again to send.
 
 **Key concept:** Altude does _not_ replace your wallet — it complements it. Dynamic handles wallet creation and signing; Altude handles relay and gas fees.
 
@@ -201,36 +202,18 @@ Dynamic still expects a web3.js v1 object. The adapter converts at that boundary
 
 ### 5. Send to Altude
 
-Register the gas station account, then relay the transaction — Altude adds its fee payer signature and submits to Solana:
+Submit the registration transaction to `/api/Account/create`. To send tokens, build a different transaction for `/api/Transaction/send`; never reuse the registration bytes. Altude adds its fee-payer signature for either request.
 
 ```tsx
-const headers = {
-  'Content-Type': 'application/json',
-  'X-API-Key': ALTUDE_API_KEY,
-}
-const body = JSON.stringify({ SignedTransaction: base64Tx })
+import { createAccount, createTransferTransaction, sendTransaction } from './lib/solana'
 
-// Register the account
-const createRes = await fetch('https://api.altude.so/api/Account/create', {
-  method: 'POST', headers, body,
-})
-const { Signature } = await createRes.json()
+await createAccount(base64Tx, network)
 
-// Relay a transaction (gasless)
-const sendRes = await fetch('https://api.altude.so/api/Transaction/send', {
-  method: 'POST', headers, body,
-})
-```
-
-### End-to-end flow summary
-
-```
-Dynamic sign-in → Embedded wallet created
-    → Kit builds tx and signs with the new account's key
-    → Dynamic wallet signs the same message
-    → POST to Altude /api/Account/create
-    → POST to Altude /api/Transaction/send
-    → Altude co-signs + relays → on-chain ✓
+const transfer = await createTransferTransaction(
+  primaryWallet.address, sourceTokenAccount, destinationTokenAccount, amountInBaseUnits, network,
+)
+const signedTransfer = await signWithDynamicWallet(transfer, await primaryWallet.getSigner())
+await sendTransaction(signedTransfer, network)
 ```
 
 ## Tech Stack
@@ -245,7 +228,7 @@ Dynamic sign-in → Embedded wallet created
 
 ```
 src/
-├── App.tsx                     # Main app — Dynamic integration + 4-step flow
+├── App.tsx                     # Dynamic wallet, registration, and token transfers
 ├── components/
 │   ├── TransactionHistory.tsx  # Transaction history display
 │   └── ui/                    # shadcn/ui components
