@@ -92,6 +92,12 @@ VITE_TOKEN_MINT=
 
 **The Dynamic Environment ID is required** — without it the app won't load. The Altude API keys are optional per-network — any network without a key runs in mock mode and is disabled in the dropdown. If `VITE_TOKEN_MINT` is set, the Create Transaction step will also create an Associated Token Account (ATA) for that mint, and the Send Transaction button will be enabled.
 
+### Azure Pipelines demo configuration
+
+PR validation runs tests and builds without vault values. A `main` build uses one demo configuration from the `AltudeCIVault` variable group: `demo-dynamic-environment-id` → `VITE_DYNAMIC_ENVIRONMENT_ID`, `demo-altude-devnet-browser-key` → `VITE_ALTUDE_API_KEY_DEVNET`, and optional `demo-token-mint` → `VITE_TOKEN_MINT`. Add the entries to both the vault and the linked variable group before publishing a configured demo.
+
+Vite embeds these values in the browser bundle. Only use a Devnet key approved for browser exposure, never a private or Mainnet key. The pipeline publishes `dist` as `drop`; deployment is disabled until the dedicated demo storage account and Azure DevOps `demo` environment are configured.
+
 ### 5. Run the app
 
 ```bash
