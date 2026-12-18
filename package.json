@@ -22,7 +22,7 @@
         "@solana-program/system": "^0.16.0",
         "@solana-program/token": "^0.19.0",
         "@solana/kit": "^8.6.0",
-        "@solana/web3.js": "1.98.1",
+        "@solana/web3.js": "3.2.1",
         "@tailwindcss/vite": "^4.3.5",
         "class-variance-authority": "^0.7.1",
         "clsx": "^2.1.1",
