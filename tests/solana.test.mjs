@@ -4,12 +4,12 @@ import { getPublicKeyFromAddress, verifySignature } from '@solana/kit'
 import { Keypair } from '@solana/web3.js'
 import { createServer } from 'vite'
 
-const sponsor = Keypair.fromSeed(new Uint8Array(32).fill(1)).publicKey.toBase58()
-const wallet = Keypair.fromSeed(new Uint8Array(32).fill(2))
+const sponsor = (await Keypair.fromSeed(new Uint8Array(32).fill(1))).publicKey.toBase58()
+const wallet = await Keypair.fromSeed(new Uint8Array(32).fill(2))
 const walletAddress = wallet.publicKey.toBase58()
-const blockhash = Keypair.fromSeed(new Uint8Array(32).fill(3)).publicKey.toBase58()
-const customMint = Keypair.fromSeed(new Uint8Array(32).fill(4)).publicKey.toBase58()
-const destination = Keypair.fromSeed(new Uint8Array(32).fill(5)).publicKey.toBase58()
+const blockhash = (await Keypair.fromSeed(new Uint8Array(32).fill(3))).publicKey.toBase58()
+const customMint = (await Keypair.fromSeed(new Uint8Array(32).fill(4))).publicKey.toBase58()
+const destination = (await Keypair.fromSeed(new Uint8Array(32).fill(5))).publicKey.toBase58()
 
 for (const mint of ['', customMint]) {
   test(mint ? 'custom mint signs with ATA instructions' : 'native mint signs without ATA instructions', async (t) => {
@@ -47,7 +47,7 @@ for (const mint of ['', customMint]) {
         assert.equal(options.sponsorshipMode, 'off')
         // Some wallets return only their own signature.
         tx.signatures.forEach((signature) => signature.fill(0))
-        tx.sign([wallet])
+        await tx.sign([wallet])
         return tx
       },
     })
@@ -69,7 +69,7 @@ for (const mint of ['', customMint]) {
     }), /did not sign/)
     await assert.rejects(signWithDynamicWallet(result, {
       async signTransaction(tx) {
-        tx.sign([wallet])
+        await tx.sign([wallet])
         const signature = tx.signatures[tx.message.staticAccountKeys.findIndex((key) => key.equals(wallet.publicKey))]
         signature[0] ^= 1
         return tx
@@ -78,7 +78,7 @@ for (const mint of ['', customMint]) {
     await assert.rejects(signWithDynamicWallet(result, {
       async signTransaction(tx) {
         tx.message.recentBlockhash = sponsor
-        tx.sign([wallet])
+        await tx.sign([wallet])
         return tx
       },
     }), /changed the transaction message/)
@@ -121,7 +121,7 @@ test('send relays only a newly signed mint-checked transfer with the exact base-
     return Response.json({ Signature: '', Message: 'Altude rejected this transfer' })
   })
 
-  const source = Keypair.fromSeed(new Uint8Array(32).fill(6)).publicKey.toBase58()
+  const source = (await Keypair.fromSeed(new Uint8Array(32).fill(6))).publicKey.toBase58()
   for (const amount of ['0', '1.1', '18446744073709551616']) {
     await assert.rejects(createTransferTransaction(walletAddress, source, destination, amount, 'devnet'), /base units/)
   }
@@ -130,7 +130,7 @@ test('send relays only a newly signed mint-checked transfer with the exact base-
 
   const result = await createTransferTransaction(walletAddress, source, destination, '9007199254740993', 'devnet')
   const signed = await signWithDynamicWallet(result, {
-    async signTransaction(tx) { tx.sign([wallet]); return tx },
+    async signTransaction(tx) { await tx.sign([wallet]); return tx },
   })
   await assert.rejects(sendTransaction(signed, 'devnet'), /Altude rejected this transfer/)
   assert.deepEqual(requests, ['/api/Transaction/config', '/rpc', '/api/Transaction/blockhash', '/api/Transaction/send'])
