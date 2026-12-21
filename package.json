@@ -11,7 +11,7 @@
         "test": "node --test tests/solana.test.mjs"
     },
     "dependencies": {
-        "@dynamic-labs/sdk-react-core": "^5.24.0",
+        "@dynamic-labs/sdk-react-core": "^5.26.0",
         "@dynamic-labs/solana": "^5.25.0",
         "@phosphor-icons/react": "^2.1.7",
         "@radix-ui/colors": "^3.0.0",
