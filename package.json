@@ -15,7 +15,7 @@
         "@dynamic-labs/solana": "^5.28.1",
         "@phosphor-icons/react": "^2.1.7",
         "@radix-ui/colors": "^3.0.0",
-        "@radix-ui/react-scroll-area": "^1.4.3",
+        "@radix-ui/react-scroll-area": "^1.4.7",
         "@radix-ui/react-select": "^2.5.3",
         "@radix-ui/react-separator": "^1.2.6",
         "@radix-ui/react-slot": "^1.5.1",
